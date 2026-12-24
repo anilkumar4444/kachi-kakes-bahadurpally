@@ -21,7 +21,13 @@ app.use(
 
 app.use(
   cors({
-    origin: [env.clientUrl, 'http://localhost:5173', 'http://127.0.0.1:5173'],
+    origin: [
+      env.clientUrl,
+      'https://kachikakes.com',
+      'https://www.kachikakes.com',
+      'http://localhost:5173',
+      'http://127.0.0.1:5173'
+    ],
     credentials: true
   })
 );
