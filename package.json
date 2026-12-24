@@ -1,0 +1,14 @@
+{
+  "name": "kachi-kakes-nye-shop",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Cake Shop New Year's Eve 2026 Pre-Ordering Website",
+  "scripts": {
+    "dev:server": "npm --prefix server run dev",
+    "dev:client": "npm --prefix client run dev",
+    "install:all": "npm --prefix server install && npm --prefix client install",
+    "build": "npm --prefix client run build",
+    "start": "npm --prefix server start",
+    "db:init": "npm --prefix server run db:init"
+  }
+}
