@@ -503,50 +503,21 @@ export default function CheckoutPage() {
               </div>
 
               {settings.razorpay_configured && (
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginBottom: 14 }}>
-                  <button
-                    type="button"
-                    className={`slot-card ${paymentOption === 'razorpay' ? 'selected' : ''}`}
-                    onClick={() => setPaymentOption('razorpay')}
-                    style={{ padding: 14 }}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700, fontSize: 14 }}>
-                      <ShieldCheck size={18} color="#1C6B3F" /> Instant Auto-Confirm
-                    </div>
-                    <div style={{ fontSize: 12, color: 'var(--choco-muted)', marginTop: 4 }}>
-                      Pay via UPI / QR, GPay, PhonePe, Cards (Razorpay)
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    className={`slot-card ${paymentOption === 'manual_upi' ? 'selected' : ''}`}
-                    onClick={() => setPaymentOption('manual_upi')}
-                    style={{ padding: 14 }}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700, fontSize: 14 }}>
-                      <QrCode size={18} color="#9C721F" /> Shop QR (Manual)
-                    </div>
-                    <div style={{ fontSize: 12, color: 'var(--choco-muted)', marginTop: 4 }}>
-                      Scan shop QR &bull; Owner verifies manually
-                    </div>
-                  </button>
+                <div className="alert alert-success" style={{ alignItems: 'center', fontSize: 13 }}>
+                  <ShieldCheck size={20} style={{ flexShrink: 0 }} />
+                  <span>
+                    <strong>Automatic Payment Confirmation (Razorpay):</strong> Pay with UPI / QR Code, Google Pay, PhonePe, Paytm, or Card. As soon as your payment succeeds, our server verifies it automatically, marks your order <strong>Confirmed &amp; PAID</strong>, and generates your receipt immediately.
+                  </span>
                 </div>
               )}
 
-              <div className={`alert ${paymentOption === 'razorpay' && settings.razorpay_configured ? 'alert-success' : 'alert-info'}`} style={{ fontSize: 12.5 }}>
-                <span>
-                  {paymentOption === 'razorpay' && settings.razorpay_configured ? (
-                    <>
-                      <strong>Automatic Confirmation:</strong> As soon as your payment succeeds in Razorpay (UPI/QR/Card), our server verifies the signature, marks your order <strong>Confirmed &amp; PAID</strong>, and generates your receipt automatically.
-                    </>
-                  ) : (
-                    <>
-                      Click <strong>Place Pre-Order &amp; Show QR</strong> to open the shop owner's payment QR code. After you pay, your order stays <strong>Pending Verification</strong> until the shop owner manually confirms receipt in <strong>Admin → Orders</strong>.
-                    </>
-                  )}
-                </span>
-              </div>
+              {!settings.razorpay_configured && (
+                <div className="alert alert-info" style={{ fontSize: 12.5 }}>
+                  <span>
+                    Click <strong>Place Pre-Order &amp; Show QR</strong> to open the shop owner's payment QR code. After you pay, your order stays <strong>Pending Verification</strong> until the shop owner manually confirms receipt in <strong>Admin → Orders</strong>.
+                  </span>
+                </div>
+              )}
             </div>
           </div>
 
@@ -621,10 +592,10 @@ export default function CheckoutPage() {
               style={{ width: '100%', marginTop: 16 }}
               disabled={submitting || (settings.ordering_window && !settings.ordering_window.allowed)}
             >
-              {paymentOption === 'razorpay' && settings.razorpay_configured ? <Lock size={16} /> : <QrCode size={17} />}
+              {settings.razorpay_configured ? <Lock size={16} /> : <QrCode size={17} />}
               {submitting
-                ? (paymentOption === 'razorpay' && settings.razorpay_configured ? 'Opening Payment…' : 'Opening Payment QR…')
-                : (paymentOption === 'razorpay' && settings.razorpay_configured ? 'Pay & Confirm Automatically' : 'Place Pre-Order & Show QR')}
+                ? (settings.razorpay_configured ? 'Opening Payment…' : 'Opening Payment QR…')
+                : (settings.razorpay_configured ? 'Pay & Confirm Automatically' : 'Place Pre-Order & Show QR')}
             </button>
 
             <div style={{ display: 'flex', justifyContent: 'center', gap: 14, marginTop: 14, fontSize: 11.5, color: 'var(--choco-light)' }}>
