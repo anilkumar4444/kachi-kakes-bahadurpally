@@ -93,9 +93,9 @@ export function StoreProvider({ children }) {
         apiRequest('/categories'),
         apiRequest('/customization-options')
       ]);
-      setSettings(s);
-      setCategories(c);
-      setCustomizationOptions(opts);
+      if (s && typeof s === 'object' && s.shop_name) setSettings((prev) => ({ ...prev, ...s }));
+      if (Array.isArray(c)) setCategories(c);
+      if (opts && typeof opts === 'object' && Array.isArray(opts.weight)) setCustomizationOptions(opts);
     } catch (err) {
       console.warn('Bootstrap API warning:', err.message);
     } finally {

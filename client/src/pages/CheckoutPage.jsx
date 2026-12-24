@@ -229,10 +229,10 @@ export default function CheckoutPage() {
           <h1 className="section-title">Checkout</h1>
         </div>
 
-        {!settings.ordering_window?.allowed && (
+        {settings.ordering_window && !settings.ordering_window.allowed && (
           <div className="alert alert-danger" style={{ marginBottom: 20 }}>
             <AlertCircle size={18} />
-            <span>{settings.ordering_window.reason}</span>
+            <span>{settings.ordering_window?.reason || 'Online pre-ordering is currently paused.'}</span>
           </div>
         )}
 

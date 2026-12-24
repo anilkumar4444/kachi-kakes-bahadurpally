@@ -106,11 +106,11 @@ export default function HomePage() {
       </section>
 
       {/* Ordering Window Notice if Paused/Closed */}
-      {!settings.ordering_window?.allowed && (
+      {settings.ordering_window && !settings.ordering_window.allowed && (
         <section style={{ paddingTop: 28 }}>
           <div className="container">
             <div className="alert alert-warning">
-              <strong>Pre-Ordering Notice:</strong> {settings.ordering_window.reason}
+              <strong>Pre-Ordering Notice:</strong> {settings.ordering_window?.reason || 'Online pre-ordering is currently paused.'}
             </div>
           </div>
         </section>
