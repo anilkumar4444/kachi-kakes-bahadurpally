@@ -5,7 +5,7 @@ const cors = require('cors');
 const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
 const { env } = require('./config/env');
-const { testConnection } = require('./config/db');
+const { connectDb, testConnection } = require('./config/db');
 const { uploadDir } = require('./middleware/upload');
 const publicRoutes = require('./routes/publicRoutes');
 const adminRoutes = require('./routes/adminRoutes');
@@ -35,7 +35,7 @@ app.use(
 app.use(express.json({ limit: '2mb' }));
 app.use(express.urlencoded({ extended: true }));
 
-// Static uploaded images (product images & logo)
+// Static uploaded images (product images, logo & branch QR codes)
 app.use('/uploads', express.static(uploadDir));
 
 // Rate limiting on auth and order creation
@@ -57,7 +57,7 @@ app.use('/api/orders', (req, res, next) => (req.method === 'POST' ? orderLimiter
 app.get('/api/health', async (_req, res) => {
   try {
     await testConnection();
-    res.json({ status: 'ok', database: 'connected', targetDate: '2026-12-31' });
+    res.json({ status: 'ok', database: 'connected', engine: 'mongodb', targetDate: '2026-12-31' });
   } catch (err) {
     res.status(500).json({ status: 'error', database: 'disconnected', message: err.message });
   }
@@ -83,11 +83,11 @@ if (fs.existsSync(clientDist)) {
 
 // Centralized error handler
 app.use((err, _req, res, _next) => {
-  const status = err.status || (err.code === 'ER_DUP_ENTRY' ? 409 : 500);
-  const message =
-    err.code === 'ER_DUP_ENTRY'
-      ? 'A record with this unique value already exists.'
-      : err.message || 'Internal server error.';
+  const isDup = err.code === 11000;
+  const status = err.status || (isDup ? 409 : 500);
+  const message = isDup
+    ? 'A record with this unique value already exists.'
+    : err.message || 'Internal server error.';
   if (status >= 500) {
     console.error('[Server Error]', err);
   }
@@ -95,11 +95,11 @@ app.use((err, _req, res, _next) => {
 });
 
 app.listen(env.port, async () => {
-  console.log(`Velvet Crumb API listening on http://localhost:${env.port}`);
+  console.log(`Kachi Kakes API listening on http://localhost:${env.port}`);
   try {
-    await testConnection();
-    console.log(`Connected to MySQL database "${env.db.name}" at ${env.db.host}:${env.db.port}`);
+    await connectDb();
+    console.log('Connected to MongoDB database');
   } catch (err) {
-    console.warn(`Warning: MySQL not connected yet (${err.message}). Configure server/.env and run "npm run db:init".`);
+    console.warn(`Warning: MongoDB not connected yet (${err.message}). Set MONGODB_URI in environment variables.`);
   }
 });

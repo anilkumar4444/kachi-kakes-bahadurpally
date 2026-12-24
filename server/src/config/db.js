@@ -1,41 +1,27 @@
-const mysql = require('mysql2/promise');
+const mongoose = require('mongoose');
 const { env } = require('./env');
 
-const poolConfig = env.db.url
-  ? {
-      uri: env.db.url,
-      waitForConnections: true,
-      connectionLimit: 12,
-      queueLimit: 0,
-      timezone: '+00:00',
-      decimalNumbers: true,
-      ssl: env.db.ssl ? { rejectUnauthorized: false } : undefined
-    }
-  : {
-      host: env.db.host,
-      port: env.db.port,
-      user: env.db.user,
-      password: env.db.password,
-      database: env.db.name,
-      waitForConnections: true,
-      connectionLimit: 12,
-      queueLimit: 0,
-      timezone: '+00:00',
-      decimalNumbers: true,
-      allowPublicKeyRetrieval: true,
-      ssl: env.db.ssl ? { rejectUnauthorized: false } : undefined
-    };
+let connectionPromise = null;
 
-const pool = mysql.createPool(poolConfig);
-
-async function testConnection() {
-  const conn = await pool.getConnection();
-  try {
-    await conn.ping();
-    return true;
-  } finally {
-    conn.release();
+async function connectDb() {
+  if (mongoose.connection.readyState === 1) return mongoose.connection;
+  if (!connectionPromise) {
+    mongoose.set('strictQuery', true);
+    connectionPromise = mongoose.connect(env.mongo.uri, {
+      serverSelectionTimeoutMS: 10000
+    }).catch((err) => {
+      connectionPromise = null;
+      throw err;
+    });
   }
+  await connectionPromise;
+  return mongoose.connection;
 }
 
-module.exports = { pool, testConnection };
+async function testConnection() {
+  await connectDb();
+  await mongoose.connection.db.admin().ping();
+  return true;
+}
+
+module.exports = { mongoose, connectDb, testConnection };

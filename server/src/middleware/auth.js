@@ -1,6 +1,6 @@
 const jwt = require('jsonwebtoken');
 const { env } = require('../config/env');
-const { pool } = require('../config/db');
+const { Admin } = require('../models');
 
 async function requireAdmin(req, res, next) {
   try {
@@ -12,16 +12,16 @@ async function requireAdmin(req, res, next) {
     }
 
     const decoded = jwt.verify(token, env.jwtSecret);
-    const [rows] = await pool.query(
-      'SELECT id, name, email, role, is_active FROM admins WHERE id = ? LIMIT 1',
-      [decoded.sub]
-    );
+    const admin = await Admin.findOne(
+      { id: Number(decoded.sub), is_active: true },
+      { _id: 0, id: 1, name: 1, email: 1, role: 1, is_active: 1 }
+    ).lean();
 
-    if (rows.length === 0 || !rows[0].is_active) {
+    if (!admin) {
       return res.status(401).json({ error: 'Invalid or disabled admin account.' });
     }
 
-    req.admin = rows[0];
+    req.admin = admin;
     return next();
   } catch (err) {
     return res.status(401).json({ error: 'Session expired or invalid token.' });

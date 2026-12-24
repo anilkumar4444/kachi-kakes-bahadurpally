@@ -1,3 +1,5 @@
+const { Product, Category, CustomizationOption } = require('../models');
+
 function roundMoney(num) {
   return Math.round((Number(num) + Number.EPSILON) * 100) / 100;
 }
@@ -46,9 +48,9 @@ function checkOrderingWindow(settings) {
 
 /**
  * Authoritatively computes line items, customization deltas, delivery charge, tax, and total
- * directly from database records (never trusting frontend-submitted prices).
+ * directly from MongoDB records (never trusting frontend-submitted prices).
  */
-async function calculateOrderTotals(conn, rawItems, fulfillmentType, settings) {
+async function calculateOrderTotals(rawItems, fulfillmentType, settings) {
   if (!Array.isArray(rawItems) || rawItems.length === 0) {
     const err = new Error('Your cart is empty. Please add at least one product.');
     err.status = 400;
@@ -62,18 +64,15 @@ async function calculateOrderTotals(conn, rawItems, fulfillmentType, settings) {
     throw err;
   }
 
-  const [productRows] = await conn.query(
-    `SELECT p.*, c.name AS category_name
-     FROM products p
-     JOIN categories c ON c.id = p.category_id
-     WHERE p.id IN (?)`,
-    [productIds]
-  );
-  const productMap = new Map(productRows.map((p) => [Number(p.id), p]));
+  const [productRows, categoryRows, optionRows] = await Promise.all([
+    Product.find({ id: { $in: productIds } }).lean(),
+    Category.find().lean(),
+    CustomizationOption.find({ is_active: true }).lean()
+  ]);
 
-  const [optionRows] = await conn.query(
-    'SELECT * FROM customization_options WHERE is_active = 1'
-  );
+  const productMap = new Map(productRows.map((p) => [Number(p.id), p]));
+  const categoryMap = new Map(categoryRows.map((c) => [Number(c.id), c]));
+
   const findOption = (type, label) => {
     if (!label) return null;
     return optionRows.find(
@@ -89,7 +88,8 @@ async function calculateOrderTotals(conn, rawItems, fulfillmentType, settings) {
   let totalItemCount = 0;
   const computedItems = [];
 
-  for (const item of rawItems) {
+  for (let idx = 0; idx < rawItems.length; idx += 1) {
+    const item = rawItems[idx];
     const product = productMap.get(Number(item.productId));
     if (!product || !product.is_active) {
       const err = new Error('One of the selected products is no longer available.');
@@ -121,6 +121,7 @@ async function calculateOrderTotals(conn, rawItems, fulfillmentType, settings) {
 
     totalItemCount += quantity;
 
+    const category = categoryMap.get(Number(product.category_id));
     const cust = item.customization || {};
     const basePrice = Number(product.base_price);
     let weightedBase = basePrice;
@@ -170,12 +171,7 @@ async function calculateOrderTotals(conn, rawItems, fulfillmentType, settings) {
         }
       }
     } else if (cust.weight) {
-      // Handle non-customizable pack size like Box of 6 vs Box of 12
-      const sizes = Array.isArray(product.available_sizes)
-        ? product.available_sizes
-        : (() => {
-            try { return JSON.parse(product.available_sizes || '[]'); } catch { return []; }
-          })();
+      const sizes = Array.isArray(product.available_sizes) ? product.available_sizes : [];
       if (sizes.includes(cust.weight)) {
         selectedWeight = cust.weight;
         if (/box of 12/i.test(cust.weight) && /box of 6/i.test(product.unit_label)) {
@@ -192,9 +188,12 @@ async function calculateOrderTotals(conn, rawItems, fulfillmentType, settings) {
     customizationTotal += roundMoney(customizationPerUnit * quantity);
 
     computedItems.push({
+      id: idx + 1,
       product_id: product.id,
       product_name: product.name,
       product_image: product.image_url,
+      category_id: category?.id || 0,
+      category_name: category?.name || 'Uncategorized',
       unit_base_price: basePrice,
       quantity,
       selected_weight: selectedWeight,

@@ -1,7 +1,10 @@
 const express = require('express');
 const crypto = require('crypto');
 const { z } = require('zod');
-const { pool } = require('../config/db');
+const {
+  nextId, Settings, Category, Product,
+  CustomizationOption, Branch, PickupSlot, Order
+} = require('../models');
 const {
   calculateOrderTotals,
   checkOrderingWindow,
@@ -10,40 +13,42 @@ const {
 } = require('../services/pricingService');
 
 const router = express.Router();
-
 const TARGET_DATE = '2026-12-31';
 
-async function generateOrderNumber(conn) {
+async function generateOrderNumber() {
   for (let attempt = 0; attempt < 20; attempt += 1) {
     const code = `kk${crypto.randomInt(1000, 9999)}`;
-    const [existing] = await conn.query(
-      'SELECT id FROM orders WHERE order_number = ? LIMIT 1',
-      [code]
-    );
-    if (existing.length === 0) return code;
+    const existing = await Order.exists({ order_number: code });
+    if (!existing) return code;
   }
   return `kk${Date.now().toString().slice(-4)}`;
 }
 
-function parseJsonSafe(val, fallback = []) {
-  if (Array.isArray(val)) return val;
-  if (!val) return fallback;
-  try {
-    return JSON.parse(val);
-  } catch {
-    return fallback;
-  }
-}
-
-async function getSettings(conn = pool) {
-  const [[row]] = await conn.query('SELECT * FROM settings WHERE id = 1 LIMIT 1');
+async function getSettings() {
+  let row = await Settings.findOne({ id: 1 }).lean();
   if (!row) {
-    throw new Error('Website settings not initialized. Run npm run db:init first.');
+    row = (await Settings.create({ id: 1 })).toObject();
   }
   return row;
 }
 
-// Public website settings (never exposes secrets!)
+function groupOptions(rows) {
+  const grouped = { weight: [], flavour: [], diet: [], cream: [], decoration: [] };
+  for (const opt of rows) {
+    if (grouped[opt.option_type]) {
+      grouped[opt.option_type].push({
+        id: opt.id,
+        label: opt.label,
+        price_delta: Number(opt.price_delta),
+        price_multiplier: Number(opt.price_multiplier),
+        is_default: Boolean(opt.is_default)
+      });
+    }
+  }
+  return grouped;
+}
+
+// Public settings
 router.get('/settings', async (_req, res, next) => {
   try {
     const settings = await getSettings();
@@ -87,14 +92,15 @@ router.get('/settings', async (_req, res, next) => {
 // Categories
 router.get('/categories', async (_req, res, next) => {
   try {
-    const [rows] = await pool.query(
-      `SELECT c.*,
-        (SELECT COUNT(*) FROM products p WHERE p.category_id = c.id AND p.is_active = 1) AS product_count
-       FROM categories c
-       WHERE c.is_active = 1
-       ORDER BY c.sort_order ASC, c.name ASC`
-    );
-    res.json(rows);
+    const [categories, productCounts] = await Promise.all([
+      Category.find({ is_active: true }).sort({ sort_order: 1, name: 1 }).lean(),
+      Product.aggregate([
+        { $match: { is_active: true } },
+        { $group: { _id: '$category_id', cnt: { $sum: 1 } } }
+      ])
+    ]);
+    const countMap = new Map(productCounts.map((c) => [Number(c._id), c.cnt]));
+    res.json(categories.map((c) => ({ ...c, product_count: countMap.get(Number(c.id)) || 0 })));
   } catch (err) {
     next(err);
   }
@@ -104,41 +110,52 @@ router.get('/categories', async (_req, res, next) => {
 router.get('/products', async (req, res, next) => {
   try {
     const { category, search, featured } = req.query;
-    const params = [];
-    let where = 'WHERE p.is_active = 1 AND c.is_active = 1';
+    const activeCats = await Category.find({ is_active: true }).lean();
+    const catMap = new Map(activeCats.map((c) => [Number(c.id), c]));
 
+    const query = { is_active: true, category_id: { $in: [...catMap.keys()] } };
     if (category && category !== 'all') {
-      where += ' AND c.slug = ?';
-      params.push(String(category));
+      const targetCat = activeCats.find((c) => c.slug === String(category));
+      if (!targetCat) return res.json([]);
+      query.category_id = targetCat.id;
     }
     if (featured === 'true' || featured === '1') {
-      where += ' AND p.is_featured = 1';
+      query.is_featured = true;
     }
     if (search && String(search).trim()) {
-      where += ' AND (p.name LIKE ? OR p.short_description LIKE ? OR c.name LIKE ?)';
-      const like = `%${String(search).trim()}%`;
-      params.push(like, like, like);
+      const rx = new RegExp(String(search).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+      const matchingCatIds = activeCats.filter((c) => rx.test(c.name)).map((c) => c.id);
+      query.$or = [
+        { name: rx },
+        { short_description: rx },
+        ...(matchingCatIds.length ? [{ category_id: { $in: matchingCatIds } }] : [])
+      ];
     }
 
-    const [rows] = await pool.query(
-      `SELECT p.*, c.name AS category_name, c.slug AS category_slug
-       FROM products p
-       JOIN categories c ON c.id = p.category_id
-       ${where}
-       ORDER BY p.is_featured DESC, c.sort_order ASC, p.name ASC`,
-      params
+    const rows = await Product.find(query).lean();
+    rows.sort((a, b) => {
+      if (Boolean(b.is_featured) !== Boolean(a.is_featured)) return b.is_featured ? 1 : -1;
+      const sortA = catMap.get(Number(a.category_id))?.sort_order ?? 99;
+      const sortB = catMap.get(Number(b.category_id))?.sort_order ?? 99;
+      if (sortA !== sortB) return sortA - sortB;
+      return String(a.name).localeCompare(String(b.name));
+    });
+
+    res.json(
+      rows.map((r) => {
+        const cat = catMap.get(Number(r.category_id));
+        return {
+          ...r,
+          category_name: cat?.name || 'Uncategorized',
+          category_slug: cat?.slug || '',
+          base_price: Number(r.base_price),
+          is_customizable: Boolean(r.is_customizable),
+          is_featured: Boolean(r.is_featured),
+          is_active: Boolean(r.is_active),
+          available_sizes: Array.isArray(r.available_sizes) ? r.available_sizes : []
+        };
+      })
     );
-
-    const formatted = rows.map((r) => ({
-      ...r,
-      base_price: Number(r.base_price),
-      is_customizable: Boolean(r.is_customizable),
-      is_featured: Boolean(r.is_featured),
-      is_active: Boolean(r.is_active),
-      available_sizes: parseJsonSafe(r.available_sizes, [])
-    }));
-
-    res.json(formatted);
   } catch (err) {
     next(err);
   }
@@ -149,30 +166,26 @@ router.get('/products/:slugOrId', async (req, res, next) => {
   try {
     const key = req.params.slugOrId;
     const isId = /^\d+$/.test(key);
-    const [[row]] = await pool.query(
-      `SELECT p.*, c.name AS category_name, c.slug AS category_slug
-       FROM products p
-       JOIN categories c ON c.id = p.category_id
-       WHERE p.is_active = 1 AND ${isId ? 'p.id = ?' : 'p.slug = ?'}
-       LIMIT 1`,
-      [isId ? Number(key) : key]
-    );
+    const row = await Product.findOne(
+      isId ? { is_active: true, id: Number(key) } : { is_active: true, slug: key }
+    ).lean();
 
-    if (!row) {
-      return res.status(404).json({ error: 'Product not found.' });
-    }
+    if (!row) return res.status(404).json({ error: 'Product not found.' });
 
-    const [options] = await pool.query(
-      'SELECT * FROM customization_options WHERE is_active = 1 ORDER BY option_type ASC, sort_order ASC'
-    );
+    const [cat, options] = await Promise.all([
+      Category.findOne({ id: row.category_id }).lean(),
+      CustomizationOption.find({ is_active: true }).sort({ option_type: 1, sort_order: 1 }).lean()
+    ]);
 
     res.json({
       ...row,
+      category_name: cat?.name || 'Uncategorized',
+      category_slug: cat?.slug || '',
       base_price: Number(row.base_price),
       is_customizable: Boolean(row.is_customizable),
       is_featured: Boolean(row.is_featured),
       is_active: Boolean(row.is_active),
-      available_sizes: parseJsonSafe(row.available_sizes, []),
+      available_sizes: Array.isArray(row.available_sizes) ? row.available_sizes : [],
       customization_options: groupOptions(options)
     });
   } catch (err) {
@@ -180,56 +193,35 @@ router.get('/products/:slugOrId', async (req, res, next) => {
   }
 });
 
-function groupOptions(rows) {
-  const grouped = { weight: [], flavour: [], diet: [], cream: [], decoration: [] };
-  for (const opt of rows) {
-    if (grouped[opt.option_type]) {
-      grouped[opt.option_type].push({
-        id: opt.id,
-        label: opt.label,
-        price_delta: Number(opt.price_delta),
-        price_multiplier: Number(opt.price_multiplier),
-        is_default: Boolean(opt.is_default)
-      });
-    }
-  }
-  return grouped;
-}
-
-// All active customization options
+// Customization options
 router.get('/customization-options', async (_req, res, next) => {
   try {
-    const [rows] = await pool.query(
-      'SELECT * FROM customization_options WHERE is_active = 1 ORDER BY option_type ASC, sort_order ASC'
-    );
+    const rows = await CustomizationOption.find({ is_active: true }).sort({ option_type: 1, sort_order: 1 }).lean();
     res.json(groupOptions(rows));
   } catch (err) {
     next(err);
   }
 });
 
-// Active shop branches
+// Active branches
 router.get('/branches', async (_req, res, next) => {
   try {
-    const [rows] = await pool.query(
-      'SELECT id, name, address, phone, whatsapp_number, upi_id, payment_qr_url FROM branches WHERE is_active = 1 ORDER BY id ASC'
-    );
+    const rows = await Branch.find(
+      { is_active: true },
+      { _id: 0, id: 1, name: 1, address: 1, phone: 1, whatsapp_number: 1, upi_id: 1, payment_qr_url: 1 }
+    ).sort({ id: 1 }).lean();
     res.json(rows);
   } catch (err) {
     next(err);
   }
 });
 
-// Available pickup slots (strictly Dec 31, 2026)
+// Available pickup slots
 router.get('/pickup-slots', async (_req, res, next) => {
   try {
-    const [rows] = await pool.query(
-      `SELECT id, slot_date, start_time, end_time, label, max_orders, booked_orders, is_active
-       FROM pickup_slots
-       WHERE slot_date = ? AND is_active = 1
-       ORDER BY start_time ASC`,
-      [TARGET_DATE]
-    );
+    const rows = await PickupSlot.find({ slot_date: TARGET_DATE, is_active: true })
+      .sort({ start_time: 1 })
+      .lean();
     res.json(
       rows.map((slot) => ({
         ...slot,
@@ -242,7 +234,7 @@ router.get('/pickup-slots', async (_req, res, next) => {
   }
 });
 
-// Check PIN code serviceability
+// PIN code check
 router.post('/check-pincode', async (req, res, next) => {
   try {
     const settings = await getSettings();
@@ -258,14 +250,14 @@ router.post('/check-pincode', async (req, res, next) => {
   }
 });
 
-// Price quote preview (server authoritative)
+// Price quote preview
 router.post('/quote', async (req, res, next) => {
   try {
     const settings = await getSettings();
     const fulfillmentType = req.body.fulfillmentType === 'delivery' && settings.home_delivery_enabled
       ? 'delivery'
       : 'pickup';
-    const totals = await calculateOrderTotals(pool, req.body.items || [], fulfillmentType, settings);
+    const totals = await calculateOrderTotals(req.body.items || [], fulfillmentType, settings);
     res.json({
       subtotal: totals.subtotal,
       customization_total: totals.customizationTotal,
@@ -314,15 +306,15 @@ const createOrderSchema = z.object({
         cream: z.string().optional().nullable(),
         cakeMessage: z.string().max(120).optional().nullable(),
         decorations: z.array(z.string()).optional(),
-        specialInstructions: z.string().max(400).optional().nullable()
+        specialInstructions: z.string().max(400).optional().or(z.literal('')).nullable()
       }).optional()
     })
   ).min(1, 'Please add at least one product to your order.')
 });
 
-// Create order + Razorpay payment order (Online Payment ONLY — NO Cash on Pickup!)
+// Create order (Manual Shop Owner UPI / QR Code confirmation)
 router.post('/orders', async (req, res, next) => {
-  const conn = await pool.getConnection();
+  let reservedSlotId = null;
   try {
     const parsed = createOrderSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -333,12 +325,8 @@ router.post('/orders', async (req, res, next) => {
     }
     const data = parsed.data;
 
-    // Duplicate submission protection via idempotency key
     if (data.idempotencyKey) {
-      const [[existingOrder]] = await conn.query(
-        'SELECT * FROM orders WHERE idempotency_key = ? LIMIT 1',
-        [data.idempotencyKey]
-      );
+      const existingOrder = await Order.findOne({ idempotency_key: data.idempotencyKey }).lean();
       if (existingOrder) {
         return res.status(200).json({
           duplicate: true,
@@ -346,166 +334,112 @@ router.post('/orders', async (req, res, next) => {
           orderId: existingOrder.id,
           totalAmount: Number(existingOrder.total_amount),
           paymentStatus: existingOrder.payment_status,
-          payment: {
-            gateway: existingOrder.payment_gateway,
-            gatewayOrderId: existingOrder.payment_gateway_order_id,
-            amount: Math.round(Number(existingOrder.total_amount) * 100),
-            currency: 'INR'
-          }
+          orderStatus: existingOrder.order_status
         });
       }
     }
 
-    await conn.beginTransaction();
-
-    const settings = await getSettings(conn);
+    const settings = await getSettings();
     const windowCheck = checkOrderingWindow(settings);
     if (!windowCheck.allowed) {
-      await conn.rollback();
       return res.status(403).json({ error: windowCheck.reason });
     }
 
     if (data.fulfillmentType === 'delivery') {
       if (!settings.home_delivery_enabled) {
-        await conn.rollback();
         return res.status(400).json({ error: 'Home delivery is currently disabled. Please choose Shop Pickup.' });
       }
       if (data.addressPincode) {
         const pinCheck = isPincodeServiceable(data.addressPincode, settings);
         if (!pinCheck.serviceable) {
-          await conn.rollback();
           return res.status(400).json({ error: pinCheck.reason });
         }
       }
     }
 
-    // Lock selected time slot row and validate capacity atomically
-    const [[slot]] = await conn.query(
-      'SELECT * FROM pickup_slots WHERE id = ? AND slot_date = ? FOR UPDATE',
-      [data.pickupSlotId, TARGET_DATE]
-    );
-    if (!slot || !slot.is_active) {
-      await conn.rollback();
-      return res.status(400).json({ error: 'Selected time slot is no longer available.' });
-    }
-    if (Number(slot.booked_orders) >= Number(slot.max_orders)) {
-      await conn.rollback();
-      return res.status(409).json({ error: `The slot "${slot.label}" is now fully booked. Please select another slot.` });
-    }
-
-    // Validate selected branch when active branches exist
+    // Validate selected branch
     let selectedBranch = null;
-    const [[branchCount]] = await conn.query('SELECT COUNT(*) AS cnt FROM branches WHERE is_active = 1');
-    if (Number(branchCount.cnt) > 0) {
+    const activeBranchCount = await Branch.countDocuments({ is_active: true });
+    if (activeBranchCount > 0) {
       if (!data.branchId) {
-        await conn.rollback();
         return res.status(400).json({ error: 'Please select which branch you want to order from.' });
       }
-      const [[branchRow]] = await conn.query(
-        'SELECT id, name, address, whatsapp_number, upi_id, payment_qr_url FROM branches WHERE id = ? AND is_active = 1 LIMIT 1',
-        [data.branchId]
-      );
-      if (!branchRow) {
-        await conn.rollback();
+      selectedBranch = await Branch.findOne(
+        { id: data.branchId, is_active: true },
+        { _id: 0, id: 1, name: 1, address: 1, whatsapp_number: 1, upi_id: 1, payment_qr_url: 1 }
+      ).lean();
+      if (!selectedBranch) {
         return res.status(400).json({ error: 'Selected branch is no longer available.' });
       }
-      selectedBranch = branchRow;
     }
 
-    // Validate URL if provided
+    // Validate totals before reserving slot
+    const totals = await calculateOrderTotals(data.items, data.fulfillmentType, settings);
+
+    // Atomically reserve a pickup slot only if capacity remains
+    const slot = await PickupSlot.findOneAndUpdate(
+      {
+        id: data.pickupSlotId,
+        slot_date: TARGET_DATE,
+        is_active: true,
+        $expr: { $lt: ['$booked_orders', '$max_orders'] }
+      },
+      { $inc: { booked_orders: 1 } },
+      { new: true }
+    ).lean();
+
+    if (!slot) {
+      const exists = await PickupSlot.findOne({ id: data.pickupSlotId, slot_date: TARGET_DATE }).lean();
+      if (!exists || !exists.is_active) {
+        return res.status(400).json({ error: 'Selected time slot is no longer available.' });
+      }
+      return res.status(409).json({ error: `The slot "${exists.label}" is now fully booked. Please select another slot.` });
+    }
+    reservedSlotId = slot.id;
+
     let safeMapsLink = data.googleMapsLink || null;
-    if (safeMapsLink && !/^https?:\/\//i.test(safeMapsLink)) {
-      safeMapsLink = null;
-    }
+    if (safeMapsLink && !/^https?:\/\//i.test(safeMapsLink)) safeMapsLink = null;
 
-    // Recalculate totals strictly on backend
-    const totals = await calculateOrderTotals(conn, data.items, data.fulfillmentType, settings);
-
-    // Reserve slot atomically
-    await conn.query(
-      'UPDATE pickup_slots SET booked_orders = booked_orders + 1 WHERE id = ?',
-      [slot.id]
-    );
-
-    const orderNumber = await generateOrderNumber(conn);
+    const orderNumber = await generateOrderNumber();
+    const orderId = await nextId('orders');
     const paymentMethod = data.paymentMethod || 'upi';
 
-    const [insertRes] = await conn.query(
-      `INSERT INTO orders (
-        order_number, idempotency_key,
-        customer_name, customer_mobile, customer_whatsapp, customer_email,
-        fulfillment_type, pickup_date, pickup_slot_id, pickup_slot_label, branch_id, branch_name,
-        address_house, address_street, address_landmark, address_city, address_state, address_pincode,
-        google_maps_link, latitude, longitude,
-        subtotal, customization_total, delivery_charge, tax_amount, total_amount,
-        order_status, order_notes,
-        payment_gateway, payment_method, payment_status,
-        email_delivery_status
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', ?, 'manual_upi', ?, 'Payment Pending', 'skipped')`,
-      [
-        orderNumber,
-        data.idempotencyKey || null,
-        data.customerName,
-        data.customerMobile,
-        data.customerWhatsapp || data.customerMobile,
-        data.customerEmail || '',
-        data.fulfillmentType,
-        TARGET_DATE,
-        slot.id,
-        slot.label,
-        selectedBranch?.id || null,
-        selectedBranch?.name || null,
-        data.addressHouse || '',
-        data.addressStreet || '',
-        data.addressLandmark || null,
-        data.addressCity || '',
-        data.addressState || '',
-        data.addressPincode || '',
-        safeMapsLink,
-        data.latitude ?? null,
-        data.longitude ?? null,
-        totals.subtotal,
-        totals.customizationTotal,
-        totals.deliveryCharge,
-        totals.taxAmount,
-        totals.totalAmount,
-        data.orderNotes || null,
-        paymentMethod
-      ]
-    );
-
-    const orderId = insertRes.insertId;
-
-    for (const item of totals.items) {
-      await conn.query(
-        `INSERT INTO order_items (
-          order_id, product_id, product_name, product_image,
-          unit_base_price, quantity, selected_weight, selected_flavour,
-          selected_diet, selected_cream, cake_message, selected_decorations,
-          special_instructions, customization_price, unit_final_price, line_total
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          orderId,
-          item.product_id,
-          item.product_name,
-          item.product_image,
-          item.unit_base_price,
-          item.quantity,
-          item.selected_weight,
-          item.selected_flavour,
-          item.selected_diet,
-          item.selected_cream,
-          item.cake_message,
-          JSON.stringify(item.selected_decorations),
-          item.special_instructions,
-          item.customization_price,
-          item.unit_final_price,
-          item.line_total
-        ]
-      );
-    }
-
-    await conn.commit();
+    await Order.create({
+      id: orderId,
+      order_number: orderNumber,
+      idempotency_key: data.idempotencyKey || undefined,
+      customer_name: data.customerName,
+      customer_mobile: data.customerMobile,
+      customer_whatsapp: data.customerWhatsapp || data.customerMobile,
+      customer_email: data.customerEmail || '',
+      fulfillment_type: data.fulfillmentType,
+      pickup_date: TARGET_DATE,
+      pickup_slot_id: slot.id,
+      pickup_slot_label: slot.label,
+      branch_id: selectedBranch?.id || null,
+      branch_name: selectedBranch?.name || null,
+      address_house: data.addressHouse || '',
+      address_street: data.addressStreet || '',
+      address_landmark: data.addressLandmark || null,
+      address_city: data.addressCity || '',
+      address_state: data.addressState || '',
+      address_pincode: data.addressPincode || '',
+      google_maps_link: safeMapsLink,
+      latitude: data.latitude ?? null,
+      longitude: data.longitude ?? null,
+      subtotal: totals.subtotal,
+      customization_total: totals.customizationTotal,
+      delivery_charge: totals.deliveryCharge,
+      tax_amount: totals.taxAmount,
+      total_amount: totals.totalAmount,
+      order_status: 'Pending',
+      order_notes: data.orderNotes || null,
+      payment_gateway: 'manual_upi',
+      payment_method: paymentMethod,
+      payment_status: 'Payment Pending',
+      email_delivery_status: 'skipped',
+      items: totals.items
+    });
 
     res.status(201).json({
       orderId,
@@ -517,47 +451,27 @@ router.post('/orders', async (req, res, next) => {
       branch: selectedBranch
     });
   } catch (err) {
-    await conn.rollback();
+    if (reservedSlotId) {
+      await PickupSlot.updateOne(
+        { id: reservedSlotId, booked_orders: { $gt: 0 } },
+        { $inc: { booked_orders: -1 } }
+      ).catch(() => {});
+    }
     next(err);
-  } finally {
-    conn.release();
   }
 });
 
-// Track / Order Confirmation fetch (public by unique orderNumber)
+// Track / Order Confirmation fetch (strips leading #)
 router.get('/orders/:orderNumber', async (req, res, next) => {
   try {
     const orderNumber = String(req.params.orderNumber || '').trim().replace(/^#/, '');
-    const [[order]] = await pool.query(
-      `SELECT id, order_number, customer_name, customer_mobile, customer_whatsapp, customer_email,
-              fulfillment_type, pickup_date, pickup_slot_label, branch_id, branch_name,
-              address_house, address_street, address_landmark, address_city, address_state, address_pincode,
-              google_maps_link, latitude, longitude,
-              subtotal, customization_total, delivery_charge, tax_amount, total_amount,
-              order_status, order_notes,
-              payment_gateway, payment_method, payment_gateway_order_id, payment_transaction_id,
-              payment_status, payment_verified_at,
-              email_delivery_status, email_sent_at,
-              created_at, updated_at
-       FROM orders
-       WHERE order_number = ?
-       LIMIT 1`,
-      [orderNumber]
-    );
-
-    if (!order) {
-      return res.status(404).json({ error: 'No order found with that Order ID.' });
-    }
-
-    const [items] = await pool.query(
-      'SELECT * FROM order_items WHERE order_id = ? ORDER BY id ASC',
-      [order.id]
-    );
+    const order = await Order.findOne({ order_number: orderNumber }, { _id: 0, idempotency_key: 0 }).lean();
+    if (!order) return res.status(404).json({ error: 'No order found with that Order ID.' });
 
     let branchWhatsapp = null;
     let branchAddress = null;
     if (order.branch_id) {
-      const [[bRow]] = await pool.query('SELECT address, whatsapp_number FROM branches WHERE id = ? LIMIT 1', [order.branch_id]);
+      const bRow = await Branch.findOne({ id: order.branch_id }, { _id: 0, address: 1, whatsapp_number: 1 }).lean();
       branchWhatsapp = bRow?.whatsapp_number || null;
       branchAddress = bRow?.address || null;
     }
@@ -571,13 +485,13 @@ router.get('/orders/:orderNumber', async (req, res, next) => {
       delivery_charge: Number(order.delivery_charge),
       tax_amount: Number(order.tax_amount),
       total_amount: Number(order.total_amount),
-      items: items.map((item) => ({
+      items: (order.items || []).map((item) => ({
         ...item,
         unit_base_price: Number(item.unit_base_price),
         customization_price: Number(item.customization_price),
         unit_final_price: Number(item.unit_final_price),
         line_total: Number(item.line_total),
-        selected_decorations: parseJsonSafe(item.selected_decorations, [])
+        selected_decorations: Array.isArray(item.selected_decorations) ? item.selected_decorations : []
       }))
     });
   } catch (err) {

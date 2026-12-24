@@ -3,27 +3,19 @@ services:
     name: kachi-kakes-nye-shop
     runtime: node
     plan: free
-    buildCommand: npm run install:all && npm run build
-    startCommand: npm start
+    buildCommand: npm run build
+    startCommand: node server/src/index.js
     healthCheckPath: /api/health
     envVars:
       - key: NODE_ENV
         value: production
       - key: JWT_SECRET
         generateValue: true
-      - key: DB_HOST
+      - key: MONGODB_URI
         sync: false
-      - key: DB_PORT
-        value: "3306"
-      - key: DB_USER
-        sync: false
-      - key: DB_PASSWORD
-        sync: false
-      - key: DB_NAME
-        sync: false
-      - key: DB_SSL
-        value: "true"
       - key: ADMIN_DEFAULT_EMAIL
         value: admin@kachikakes.com
       - key: ADMIN_DEFAULT_PASSWORD
         sync: false
+      - key: CLIENT_URL
+        value: https://kachikakes.com
