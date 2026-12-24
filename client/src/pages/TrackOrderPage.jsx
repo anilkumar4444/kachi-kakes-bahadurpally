@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Search, Calendar, Clock, Check, AlertCircle } from 'lucide-react';
+import { Search, Calendar, Clock, Check, AlertCircle, FileText } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { apiRequest } from '../lib/api';
 import { formatDateTime, formatMoney, formatOrderId, paymentStatusBadge } from '../lib/format';
+import OrderReceiptModal from '../components/OrderReceiptModal';
 
 const STEPS = ['Pending', 'Confirmed', 'Preparing', 'Ready for Pickup', 'Completed'];
 
@@ -14,6 +15,7 @@ export default function TrackOrderPage() {
   const [order, setOrder] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [showReceipt, setShowReceipt] = useState(false);
 
   const fetchOrder = async (code) => {
     const clean = String(code || '').trim().replace(/^#/, '');
@@ -137,9 +139,18 @@ export default function TrackOrderPage() {
                 ))}
               </div>
             </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+              <button type="button" className="btn btn-gold btn-sm" onClick={() => setShowReceipt(true)}>
+                <FileText size={15} /> View / Download Receipt
+              </button>
+            </div>
           </div>
         )}
       </div>
+
+      {showReceipt && order && (
+        <OrderReceiptModal order={order} onClose={() => setShowReceipt(false)} />
+      )}
     </section>
   );
 }

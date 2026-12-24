@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
 import {
   Search, Eye, X, MapPin, ExternalLink, MessageCircle, RefreshCw, CheckCircle2,
-  ShieldCheck
+  ShieldCheck, FileText
 } from 'lucide-react';
 import { useStore } from '../../context/StoreContext';
 import { apiRequest } from '../../lib/api';
+import OrderReceiptModal from '../../components/OrderReceiptModal';
 import {
   buildGoogleMapsUrl, buildWhatsAppLink, formatDateTime, formatMoney,
   formatOrderId, orderStatusBadge, paymentStatusBadge
@@ -27,6 +28,7 @@ export default function AdminOrdersTab() {
   const [notifyCustomer, setNotifyCustomer] = useState(true);
   const [busy, setBusy] = useState(false);
   const [confirmedWaModal, setConfirmedWaModal] = useState(null);
+  const [receiptOrder, setReceiptOrder] = useState(null);
 
   const loadOrders = () => {
     setLoading(true);
@@ -285,7 +287,12 @@ export default function AdminOrdersTab() {
                         </span>
                       </div>
                     </div>
-                    <button className="icon-btn" onClick={() => setSelected(null)}><X size={18} /></button>
+                    <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                      <button className="btn btn-outline btn-sm" onClick={() => setReceiptOrder(selected)}>
+                        <FileText size={14} /> Receipt
+                      </button>
+                      <button className="icon-btn" onClick={() => setSelected(null)}><X size={18} /></button>
+                    </div>
                   </div>
 
                   {/* Customer & Location */}
@@ -497,6 +504,10 @@ export default function AdminOrdersTab() {
             </div>
           </div>
         </div>
+      )}
+
+      {receiptOrder && (
+        <OrderReceiptModal order={receiptOrder} onClose={() => setReceiptOrder(null)} />
       )}
     </div>
   );

@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import QRCode from 'qrcode';
-import { CheckCircle2, Calendar, Clock, MapPin, MessageCircle, ArrowRight, ExternalLink, QrCode, Copy, Check } from 'lucide-react';
+import { CheckCircle2, Calendar, Clock, MapPin, MessageCircle, ArrowRight, ExternalLink, QrCode, Copy, Check, FileText } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { apiRequest } from '../lib/api';
+import OrderReceiptModal from '../components/OrderReceiptModal';
 import {
   buildGoogleMapsUrl, buildWhatsAppLink, formatDateTime,
   formatMoney, formatOrderId, orderStatusBadge, paymentStatusBadge
@@ -16,6 +17,7 @@ export default function OrderConfirmationPage() {
   const [loading, setLoading] = useState(true);
   const [generatedQrUrl, setGeneratedQrUrl] = useState('');
   const [copiedUpi, setCopiedUpi] = useState(false);
+  const [showReceipt, setShowReceipt] = useState(false);
 
   useEffect(() => {
     apiRequest(`/orders/${orderNumber}`)
@@ -279,6 +281,13 @@ export default function OrderConfirmationPage() {
           </div>
 
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, justifyContent: 'center' }}>
+            <button
+              type="button"
+              onClick={() => setShowReceipt(true)}
+              className="btn btn-gold"
+            >
+              <FileText size={17} /> View / Download Receipt
+            </button>
             <a
               href={buildWhatsAppLink(order.branch_whatsapp || settings.whatsapp_number, waMessage)}
               target="_blank"
@@ -297,6 +306,10 @@ export default function OrderConfirmationPage() {
           </div>
         </div>
       </div>
+
+      {showReceipt && (
+        <OrderReceiptModal order={order} onClose={() => setShowReceipt(false)} />
+      )}
     </section>
   );
 }
