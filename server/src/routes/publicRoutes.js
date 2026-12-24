@@ -470,16 +470,25 @@ router.get('/orders/:orderNumber', async (req, res, next) => {
 
     let branchWhatsapp = null;
     let branchAddress = null;
+    let branchUpiId = null;
+    let branchQrUrl = null;
     if (order.branch_id) {
-      const bRow = await Branch.findOne({ id: order.branch_id }, { _id: 0, address: 1, whatsapp_number: 1 }).lean();
+      const bRow = await Branch.findOne(
+        { id: order.branch_id },
+        { _id: 0, address: 1, whatsapp_number: 1, upi_id: 1, payment_qr_url: 1 }
+      ).lean();
       branchWhatsapp = bRow?.whatsapp_number || null;
       branchAddress = bRow?.address || null;
+      branchUpiId = bRow?.upi_id || null;
+      branchQrUrl = bRow?.payment_qr_url || null;
     }
 
     res.json({
       ...order,
       branch_whatsapp: branchWhatsapp,
       branch_address: branchAddress,
+      branch_upi_id: branchUpiId,
+      branch_qr_url: branchQrUrl,
       subtotal: Number(order.subtotal),
       customization_total: Number(order.customization_total),
       delivery_charge: Number(order.delivery_charge),

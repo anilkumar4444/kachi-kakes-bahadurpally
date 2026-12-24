@@ -1388,11 +1388,21 @@ h1, h2, h3, h4 {
     visibility: visible !important;
   }
   #printable-receipt {
-    position: fixed;
+    position: absolute;
     top: 0;
     left: 0;
     width: 100%;
     background: #fff !important;
+  }
+}
+
+@media (max-width: 560px) {
+  .btn {
+    white-space: normal;
+    text-align: center;
+  }
+  .card {
+    padding: 18px 16px;
   }
 }
 

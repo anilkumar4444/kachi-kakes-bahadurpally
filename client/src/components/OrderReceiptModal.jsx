@@ -134,8 +134,13 @@ export default function OrderReceiptModal({ order, onClose }) {
     const a = document.createElement('a');
     a.href = url;
     a.download = `Receipt-${order.order_number}.html`;
+    a.style.display = 'none';
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    setTimeout(() => {
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    }, 500);
   };
 
   return (

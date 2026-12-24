@@ -26,21 +26,24 @@ export default function OrderConfirmationPage() {
       .finally(() => setLoading(false));
   }, [orderNumber]);
 
+  const effectiveQrUrl = order?.branch_qr_url || settings.payment_qr_url || '';
+  const effectiveUpiId = order?.branch_upi_id || settings.upi_id || '';
+
   useEffect(() => {
-    if (!order || order.payment_status !== 'Payment Pending' || settings.payment_qr_url || !settings.upi_id) {
+    if (!order || order.payment_status !== 'Payment Pending' || effectiveQrUrl || !effectiveUpiId) {
       setGeneratedQrUrl('');
       return;
     }
-    const upiUri = `upi://pay?pa=${encodeURIComponent(settings.upi_id)}&pn=${encodeURIComponent(settings.shop_name)}&am=${Number(order.total_amount).toFixed(2)}&cu=INR&tn=${encodeURIComponent(`Order ${order.order_number}`)}`;
+    const upiUri = `upi://pay?pa=${encodeURIComponent(effectiveUpiId)}&pn=${encodeURIComponent(order.branch_name || settings.shop_name)}&am=${Number(order.total_amount).toFixed(2)}&cu=INR&tn=${encodeURIComponent(`Order ${order.order_number}`)}`;
     QRCode.toDataURL(upiUri, { width: 220, margin: 2, color: { dark: '#24140D', light: '#FFFFFF' } })
       .then(setGeneratedQrUrl)
       .catch(() => setGeneratedQrUrl(''));
-  }, [order, settings.payment_qr_url, settings.upi_id, settings.shop_name]);
+  }, [order, effectiveQrUrl, effectiveUpiId, settings.shop_name]);
 
   const copyUpiId = async () => {
-    if (!settings.upi_id) return;
+    if (!effectiveUpiId) return;
     try {
-      await navigator.clipboard.writeText(settings.upi_id);
+      await navigator.clipboard.writeText(effectiveUpiId);
       setCopiedUpi(true);
       setTimeout(() => setCopiedUpi(false), 2000);
     } catch {}
@@ -138,9 +141,9 @@ export default function OrderConfirmationPage() {
               <div style={{ fontSize: 12, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 1, color: 'var(--gold-dark)', marginBottom: 10 }}>
                 Complete Your UPI Payment &bull; {formatMoney(order.total_amount, settings.currency_symbol)}
               </div>
-              {settings.payment_qr_url ? (
+              {effectiveQrUrl ? (
                 <div style={{ display: 'inline-block', background: '#fff', padding: 10, borderRadius: 14, border: '2px solid var(--gold)' }}>
-                  <img src={settings.payment_qr_url} alt={`${settings.shop_name} QR`} style={{ width: 185, height: 185, objectFit: 'contain', display: 'block', borderRadius: 8 }} />
+                  <img src={effectiveQrUrl} alt={`${order.branch_name || settings.shop_name} QR`} style={{ width: 185, height: 185, objectFit: 'contain', display: 'block', borderRadius: 8 }} />
                 </div>
               ) : generatedQrUrl ? (
                 <div style={{ display: 'inline-block', background: '#fff', padding: 10, borderRadius: 14, border: '2px solid var(--gold)' }}>
@@ -148,14 +151,14 @@ export default function OrderConfirmationPage() {
                 </div>
               ) : (
                 <div style={{ padding: 14, color: 'var(--choco-muted)', fontSize: 13 }}>
-                  <QrCode size={32} color="#9C721F" style={{ margin: '0 auto 6px' }} />
-                  Shop QR code can be uploaded in Admin → Settings.
+                  <QrCode size={36} color="#9C721F" style={{ margin: '0 auto 8px', display: 'block' }} />
+                  <div>Shop QR code can be uploaded in <strong>Admin → Settings</strong>.</div>
                 </div>
               )}
-              {settings.upi_id && (
+              {effectiveUpiId && (
                 <div style={{ marginTop: 12 }}>
-                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, background: '#fff', border: '1px solid var(--border)', borderRadius: 999, padding: '6px 8px 6px 14px' }}>
-                    <span style={{ fontSize: 13, fontWeight: 700 }}>UPI: {settings.upi_id}</span>
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, background: '#fff', border: '1px solid var(--border)', borderRadius: 999, padding: '6px 8px 6px 14px', maxWidth: '100%', flexWrap: 'wrap', justifyContent: 'center' }}>
+                    <span style={{ fontSize: 13, fontWeight: 700, wordBreak: 'break-all' }}>UPI: {effectiveUpiId}</span>
                     <button type="button" onClick={copyUpiId} className="btn btn-outline btn-sm" style={{ padding: '4px 10px', fontSize: 11.5 }}>
                       {copiedUpi ? <Check size={12} /> : <Copy size={12} />} {copiedUpi ? 'Copied' : 'Copy'}
                     </button>
@@ -293,9 +296,9 @@ export default function OrderConfirmationPage() {
               target="_blank"
               rel="noreferrer"
               className="btn btn-gold"
-              style={{ background: 'linear-gradient(135deg, #25D366 0%, #1DA851 100%)', color: '#fff' }}
+              style={{ background: 'linear-gradient(135deg, #25D366 0%, #1DA851 100%)', color: '#fff', whiteSpace: 'normal', textAlign: 'center' }}
             >
-              <MessageCircle size={17} /> Send Confirmation to {order.branch_name ? `${order.branch_name} ` : 'Owner '}on WhatsApp
+              <MessageCircle size={17} style={{ flexShrink: 0 }} /> Send Confirmation on WhatsApp
             </a>
             <Link to={`/track?order=${order.order_number}`} className="btn btn-outline">
               Track Order Status
