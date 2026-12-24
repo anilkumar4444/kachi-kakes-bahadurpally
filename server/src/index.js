@@ -7,6 +7,7 @@ const rateLimit = require('express-rate-limit');
 const { env } = require('./config/env');
 const { connectDb, testConnection } = require('./config/db');
 const { uploadDir } = require('./middleware/upload');
+const webhookRoutes = require('./routes/webhookRoutes');
 const publicRoutes = require('./routes/publicRoutes');
 const adminRoutes = require('./routes/adminRoutes');
 
@@ -30,6 +31,13 @@ app.use(
     ],
     credentials: true
   })
+);
+
+// Raw body webhook MUST be mounted BEFORE express.json() for HMAC-SHA256 verification
+app.use(
+  '/api/webhooks',
+  express.raw({ type: 'application/json', limit: '2mb' }),
+  webhookRoutes
 );
 
 app.use(express.json({ limit: '2mb' }));

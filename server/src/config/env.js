@@ -14,7 +14,23 @@ const env = {
 
   jwtSecret: process.env.JWT_SECRET || 'dev_insecure_change_me_velvet_crumb_2026_secret',
   adminDefaultEmail: process.env.ADMIN_DEFAULT_EMAIL || 'admin@kachikakes.com',
-  adminDefaultPassword: process.env.ADMIN_DEFAULT_PASSWORD || 'ChangeMe@2026!'
+  adminDefaultPassword: process.env.ADMIN_DEFAULT_PASSWORD || 'ChangeMe@2026!',
+
+  payment: {
+    mode: process.env.PAYMENT_MODE || 'razorpay',
+    keyId: process.env.RAZORPAY_KEY_ID || '',
+    keySecret: process.env.RAZORPAY_KEY_SECRET || '',
+    webhookSecret: process.env.RAZORPAY_WEBHOOK_SECRET || ''
+  }
 };
 
-module.exports = { env };
+function isRazorpayConfigured() {
+  return Boolean(
+    env.payment.keyId &&
+    env.payment.keySecret &&
+    !env.payment.keyId.includes('your_key_id') &&
+    !env.payment.keySecret.includes('your_razorpay_key_secret')
+  );
+}
+
+module.exports = { env, isRazorpayConfigured };

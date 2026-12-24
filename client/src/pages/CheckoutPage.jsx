@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import QRCode from 'qrcode';
 import {
   Calendar, Clock, Store, Truck, CheckCircle2,
-  AlertCircle, QrCode, Copy, Check, Smartphone, X, ArrowRight, MapPin
+  AlertCircle, QrCode, Copy, Check, Smartphone, X, ArrowRight, MapPin, ShieldCheck, Lock
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { apiRequest } from '../lib/api';
@@ -29,9 +29,16 @@ export default function CheckoutPage() {
   const [error, setError] = useState('');
 
   const [upiApp, setUpiApp] = useState('upi');
+  const [paymentOption, setPaymentOption] = useState(settings.razorpay_configured ? 'razorpay' : 'manual_upi');
   const [qrModalOrder, setQrModalOrder] = useState(null);
   const [generatedQrUrl, setGeneratedQrUrl] = useState('');
   const [copiedUpi, setCopiedUpi] = useState(false);
+
+  useEffect(() => {
+    if (settings.razorpay_configured) {
+      setPaymentOption('razorpay');
+    }
+  }, [settings.razorpay_configured]);
 
   const idempotencyKey = useMemo(() => {
     const raw = `${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
@@ -147,6 +154,82 @@ export default function CheckoutPage() {
     }
   };
 
+  const verifyWithBackend = async ({ orderNumber, razorpay_order_id, razorpay_payment_id, razorpay_signature }) => {
+    const verifyRes = await apiRequest('/payments/verify', {
+      method: 'POST',
+      body: { orderNumber, razorpay_order_id, razorpay_payment_id, razorpay_signature }
+    });
+    if (!verifyRes.verified) {
+      throw new Error(verifyRes.error || 'Payment verification failed on server.');
+    }
+    clearCart();
+    notify('Payment verified! Order automatically confirmed.');
+    navigate(`/order-confirmation/${orderNumber}`);
+  };
+
+  const openRazorpayCheckout = (orderData) => {
+    const { payment, orderNumber, totalAmount } = orderData;
+    if (!window.Razorpay) {
+      showError('Razorpay checkout failed to load. Please refresh and check your internet connection.');
+      setSubmitting(false);
+      return;
+    }
+    const rzp = new window.Razorpay({
+      key: payment.keyId,
+      amount: payment.amount,
+      currency: payment.currency || 'INR',
+      name: settings.shop_name,
+      description: `NYE 2026 Order ${formatOrderId(orderNumber)}`,
+      order_id: payment.gatewayOrderId,
+      prefill: {
+        name: form.customerName.trim(),
+        email: form.customerEmail.trim() || undefined,
+        contact: form.customerMobile.trim()
+      },
+      notes: { order_number: orderNumber, branch: activeBranch?.name || '' },
+      config: {
+        display: {
+          blocks: {
+            upi_block: {
+              name: 'Pay via UPI / QR Code (GPay, PhonePe, Paytm)',
+              instruments: [{ method: 'upi' }]
+            }
+          },
+          sequence: ['block.upi_block'],
+          preferences: { show_default_blocks: true }
+        }
+      },
+      theme: { color: '#3B2318' },
+      handler: async (response) => {
+        try {
+          await verifyWithBackend({
+            orderNumber,
+            razorpay_order_id: response.razorpay_order_id,
+            razorpay_payment_id: response.razorpay_payment_id,
+            razorpay_signature: response.razorpay_signature
+          });
+        } catch (err) {
+          showError(err.message);
+        } finally {
+          setSubmitting(false);
+        }
+      },
+      modal: {
+        ondismiss: async () => {
+          await apiRequest('/payments/mark-failed', { method: 'POST', body: { orderNumber } }).catch(() => {});
+          showError(`Payment cancelled for ${formatOrderId(orderNumber)} (${formatMoney(totalAmount, settings.currency_symbol)}). Slot released.`);
+          setSubmitting(false);
+        }
+      }
+    });
+    rzp.on('payment.failed', async (resp) => {
+      await apiRequest('/payments/mark-failed', { method: 'POST', body: { orderNumber } }).catch(() => {});
+      showError(`Payment failed: ${resp.error?.description || 'Gateway declined payment.'}`);
+      setSubmitting(false);
+    });
+    rzp.open();
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
@@ -176,6 +259,7 @@ export default function CheckoutPage() {
           pickupSlotId: Number(form.pickupSlotId),
           branchId: form.branchId ? Number(form.branchId) : null,
           orderNotes: form.orderNotes.trim(),
+          checkoutPaymentOption: paymentOption,
           paymentMethod: upiApp,
           items: cart.map((i) => ({
             productId: i.productId,
@@ -185,15 +269,19 @@ export default function CheckoutPage() {
         }
       });
 
-      setQrModalOrder({
-        orderNumber: orderData.orderNumber,
-        totalAmount: orderData.totalAmount,
-        paymentMethod: orderData.paymentMethod || upiApp,
-        branch: orderData.branch || activeBranch
-      });
+      if (orderData.mode === 'razorpay' && orderData.payment) {
+        openRazorpayCheckout(orderData);
+      } else {
+        setQrModalOrder({
+          orderNumber: orderData.orderNumber,
+          totalAmount: orderData.totalAmount,
+          paymentMethod: orderData.paymentMethod || upiApp,
+          branch: orderData.branch || activeBranch
+        });
+        setSubmitting(false);
+      }
     } catch (err) {
       showError(err.message || 'Could not place your order. Please try again.');
-    } finally {
       setSubmitting(false);
     }
   };
@@ -414,9 +502,49 @@ export default function CheckoutPage() {
                 />
               </div>
 
-              <div className="alert alert-info" style={{ fontSize: 12.5 }}>
+              {settings.razorpay_configured && (
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginBottom: 14 }}>
+                  <button
+                    type="button"
+                    className={`slot-card ${paymentOption === 'razorpay' ? 'selected' : ''}`}
+                    onClick={() => setPaymentOption('razorpay')}
+                    style={{ padding: 14 }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700, fontSize: 14 }}>
+                      <ShieldCheck size={18} color="#1C6B3F" /> Instant Auto-Confirm
+                    </div>
+                    <div style={{ fontSize: 12, color: 'var(--choco-muted)', marginTop: 4 }}>
+                      Pay via UPI / QR, GPay, PhonePe, Cards (Razorpay)
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    className={`slot-card ${paymentOption === 'manual_upi' ? 'selected' : ''}`}
+                    onClick={() => setPaymentOption('manual_upi')}
+                    style={{ padding: 14 }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700, fontSize: 14 }}>
+                      <QrCode size={18} color="#9C721F" /> Shop QR (Manual)
+                    </div>
+                    <div style={{ fontSize: 12, color: 'var(--choco-muted)', marginTop: 4 }}>
+                      Scan shop QR &bull; Owner verifies manually
+                    </div>
+                  </button>
+                </div>
+              )}
+
+              <div className={`alert ${paymentOption === 'razorpay' && settings.razorpay_configured ? 'alert-success' : 'alert-info'}`} style={{ fontSize: 12.5 }}>
                 <span>
-                  Click <strong>Place Pre-Order &amp; Show QR</strong> to open the shop owner's payment QR code. After you pay, your order stays <strong>Pending Verification</strong> until the shop owner manually confirms receipt in <strong>Admin → Orders</strong>.
+                  {paymentOption === 'razorpay' && settings.razorpay_configured ? (
+                    <>
+                      <strong>Automatic Confirmation:</strong> As soon as your payment succeeds in Razorpay (UPI/QR/Card), our server verifies the signature, marks your order <strong>Confirmed &amp; PAID</strong>, and generates your receipt automatically.
+                    </>
+                  ) : (
+                    <>
+                      Click <strong>Place Pre-Order &amp; Show QR</strong> to open the shop owner's payment QR code. After you pay, your order stays <strong>Pending Verification</strong> until the shop owner manually confirms receipt in <strong>Admin → Orders</strong>.
+                    </>
+                  )}
                 </span>
               </div>
             </div>
@@ -491,10 +619,12 @@ export default function CheckoutPage() {
               type="submit"
               className="btn btn-gold btn-lg"
               style={{ width: '100%', marginTop: 16 }}
-              disabled={submitting || !settings.ordering_window?.allowed}
+              disabled={submitting || (settings.ordering_window && !settings.ordering_window.allowed)}
             >
-              <QrCode size={17} />
-              {submitting ? 'Opening Payment QR…' : 'Place Pre-Order & Show QR'}
+              {paymentOption === 'razorpay' && settings.razorpay_configured ? <Lock size={16} /> : <QrCode size={17} />}
+              {submitting
+                ? (paymentOption === 'razorpay' && settings.razorpay_configured ? 'Opening Payment…' : 'Opening Payment QR…')
+                : (paymentOption === 'razorpay' && settings.razorpay_configured ? 'Pay & Confirm Automatically' : 'Place Pre-Order & Show QR')}
             </button>
 
             <div style={{ display: 'flex', justifyContent: 'center', gap: 14, marginTop: 14, fontSize: 11.5, color: 'var(--choco-light)' }}>

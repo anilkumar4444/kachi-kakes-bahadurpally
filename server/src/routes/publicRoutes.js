@@ -11,6 +11,8 @@ const {
   isPincodeServiceable,
   parseServiceablePincodes
 } = require('../services/pricingService');
+const { isRazorpayConfigured } = require('../config/env');
+const { createPaymentOrder, verifyCheckoutSignature } = require('../services/paymentService');
 
 const router = express.Router();
 const TARGET_DATE = '2026-12-31';
@@ -82,7 +84,8 @@ router.get('/settings', async (_req, res, next) => {
       upi_id: settings.upi_id || '',
       payment_qr_url: settings.payment_qr_url || '',
       ordering_window: orderingWindow,
-      payment_mode: 'manual_upi'
+      payment_mode: isRazorpayConfigured() ? 'hybrid' : 'manual_upi',
+      razorpay_configured: isRazorpayConfigured()
     });
   } catch (err) {
     next(err);
@@ -294,6 +297,7 @@ const createOrderSchema = z.object({
   latitude: z.number().min(-90).max(90).nullable().optional(),
   longitude: z.number().min(-180).max(180).nullable().optional(),
   orderNotes: z.string().trim().max(600).optional().or(z.literal('')),
+  checkoutPaymentOption: z.enum(['razorpay', 'manual_upi']).optional(),
   paymentMethod: z.enum(['upi', 'google_pay', 'phonepe', 'paytm']).optional(),
   items: z.array(
     z.object({
@@ -402,7 +406,21 @@ router.post('/orders', async (req, res, next) => {
 
     const orderNumber = await generateOrderNumber();
     const orderId = await nextId('orders');
-    const paymentMethod = data.paymentMethod || 'upi';
+    const useRazorpay = data.checkoutPaymentOption === 'razorpay' && isRazorpayConfigured();
+    const paymentMethod = useRazorpay ? 'razorpay_online' : (data.paymentMethod || 'upi');
+
+    let paymentOrder = null;
+    if (useRazorpay) {
+      paymentOrder = await createPaymentOrder({
+        orderNumber,
+        amountInr: totals.totalAmount,
+        customer: {
+          name: data.customerName,
+          email: data.customerEmail || `${data.customerMobile.replace(/[^\d]/g, '')}@customer.local`,
+          mobile: data.customerMobile
+        }
+      });
+    }
 
     await Order.create({
       id: orderId,
@@ -434,7 +452,8 @@ router.post('/orders', async (req, res, next) => {
       total_amount: totals.totalAmount,
       order_status: 'Pending',
       order_notes: data.orderNotes || null,
-      payment_gateway: 'manual_upi',
+      payment_gateway: useRazorpay ? 'razorpay' : 'manual_upi',
+      payment_gateway_order_id: useRazorpay ? paymentOrder.gatewayOrderId : null,
       payment_method: paymentMethod,
       payment_status: 'Payment Pending',
       email_delivery_status: 'skipped',
@@ -447,8 +466,10 @@ router.post('/orders', async (req, res, next) => {
       totalAmount: totals.totalAmount,
       paymentStatus: 'Payment Pending',
       orderStatus: 'Pending',
+      mode: useRazorpay ? 'razorpay' : 'manual_upi',
       paymentMethod,
-      branch: selectedBranch
+      branch: selectedBranch,
+      payment: paymentOrder
     });
   } catch (err) {
     if (reservedSlotId) {
@@ -457,6 +478,103 @@ router.post('/orders', async (req, res, next) => {
         { $inc: { booked_orders: -1 } }
       ).catch(() => {});
     }
+    next(err);
+  }
+});
+
+// Strict Razorpay HMAC-SHA256 verification -> auto-confirms order & marks PAID
+router.post('/payments/verify', async (req, res, next) => {
+  try {
+    const {
+      orderNumber,
+      razorpay_order_id: gatewayOrderId,
+      razorpay_payment_id: paymentId,
+      razorpay_signature: signature
+    } = req.body;
+
+    if (!orderNumber || !gatewayOrderId || !paymentId || !signature) {
+      return res.status(400).json({ error: 'Missing required payment verification fields.' });
+    }
+
+    const order = await Order.findOne({ order_number: String(orderNumber).replace(/^#/, ''), payment_gateway_order_id: gatewayOrderId });
+    if (!order) {
+      return res.status(404).json({ error: 'Order or payment session not found.' });
+    }
+
+    if (order.payment_status === 'Payment Successful') {
+      return res.json({
+        verified: true,
+        alreadyProcessed: true,
+        orderNumber: order.order_number,
+        paymentStatus: order.payment_status,
+        orderStatus: order.order_status
+      });
+    }
+
+    const isValid = verifyCheckoutSignature({ gatewayOrderId, paymentId, signature });
+    if (!isValid) {
+      return res.status(400).json({
+        verified: false,
+        error: 'Payment signature verification failed. Order remains unconfirmed.'
+      });
+    }
+
+    order.payment_status = 'Payment Successful';
+    order.order_status = 'Confirmed';
+    order.payment_transaction_id = paymentId;
+    order.payment_method = 'razorpay_online';
+    order.payment_verified_at = new Date();
+    await order.save();
+
+    for (const item of order.items || []) {
+      if (item.product_id) {
+        const p = await Product.findOne({ id: item.product_id });
+        if (p) {
+          p.available_stock = Math.max(0, Number(p.available_stock) - Number(item.quantity));
+          p.availability_status = p.available_stock === 0 ? 'sold_out' : p.available_stock <= 5 ? 'low_stock' : 'available';
+          await p.save();
+        }
+      }
+    }
+
+    res.json({
+      verified: true,
+      orderNumber: order.order_number,
+      paymentStatus: 'Payment Successful',
+      orderStatus: 'Confirmed',
+      transactionId: paymentId
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Mark failed/dismissed Razorpay payment and release reserved Dec 31 slot
+router.post('/payments/mark-failed', async (req, res, next) => {
+  try {
+    const orderNumber = String(req.body.orderNumber || '').replace(/^#/, '');
+    if (!orderNumber) return res.status(400).json({ error: 'Order number is required.' });
+
+    const order = await Order.findOne({ order_number: orderNumber });
+    if (!order) return res.status(404).json({ error: 'Order not found.' });
+    if (order.payment_status === 'Payment Successful') {
+      return res.status(409).json({ error: 'Cannot mark a verified paid order as failed.' });
+    }
+
+    if (order.payment_status !== 'Payment Failed') {
+      order.payment_status = 'Payment Failed';
+      order.order_status = 'Cancelled';
+      await order.save();
+      if (order.pickup_slot_id) {
+        await PickupSlot.updateOne(
+          { id: order.pickup_slot_id, booked_orders: { $gt: 0 } },
+          { $inc: { booked_orders: -1 } }
+        );
+      }
+    }
+
+    res.json({ ok: true, paymentStatus: 'Payment Failed' });
+  } catch (err) {
     next(err);
   }
 });
